@@ -383,3 +383,48 @@ def apply_user_profile_and_roles(user, settings, first_name=None, last_name=None
 		user.first_name = first_name
 	if last_name and (not conservative_name_update or not user.last_name):
 		user.last_name = last_name
+
+
+@frappe.whitelist()
+def attach_phone(phone, otp_code):
+	"""Verify a phone via OTP and attach it to the current logged-in user.
+
+	For users who signed up without a phone (e.g. Google) to complete their
+	profile on demand. mobile_no is UNIQUE in Frappe:
+	- a number held by a real user is rejected;
+	- a number held only by an abandoned placeholder ghost/mobile user (which is
+	  trapped at profile-setup and carries no data) is reclaimed.
+	"""
+	from ghost.ghost.doctype.otp.otp import verify as verify_otp
+
+	user = frappe.session.user
+	if not user or user == "Guest":
+		frappe.throw(_("You must be logged in to add a phone number."), frappe.AuthenticationError)
+
+	if not phone:
+		frappe.throw(_("Phone number is required."))
+
+	# 1. Verify the OTP sent to this phone (purpose keeps it distinct from login).
+	verify_otp(otp_code=otp_code, phone=phone, purpose="Add Phone")
+
+	# 2. Resolve any existing holder of this UNIQUE number.
+	existing = frappe.db.get_value("User", {"mobile_no": phone}, "name")
+	if existing and existing != user:
+		if existing.endswith("@mobile.login"):
+			# Abandoned placeholder — release the number so it can be reused.
+			frappe.db.set_value("User", existing, "mobile_no", None, update_modified=False)
+		else:
+			frappe.throw(_("This number is already registered to another account."))
+
+	# 3. Attach to the current user (triggers Contact sync via User.on_update).
+	user_doc = frappe.get_doc("User", user)
+	user_doc.mobile_no = phone
+	user_doc.save(ignore_permissions=True)
+	frappe.db.commit()
+
+	return {
+		"status": "success",
+		"message": _("Phone number added"),
+		"user": user,
+		"mobile_no": phone,
+	}
