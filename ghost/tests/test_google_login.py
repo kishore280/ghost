@@ -98,8 +98,11 @@ class TestGoogleLogin(unittest.TestCase):
 
 	def test_audience_is_pinned_to_configured_client_id(self):
 		# The single check that stops token replay: verify_oauth2_token must be
-		# called with audience == our configured client id.
-		frappe.local.conf["google_web_client_id"] = "test-client.apps.googleusercontent.com"
+		# called with audience == the client id configured on Ghost Settings.
+		settings = frappe.get_single("Ghost Settings")
+		settings.google_web_client_id = "test-client.apps.googleusercontent.com"
+		settings.save()
+
 		with patch("google.oauth2.id_token.verify_oauth2_token") as mock_v:
 			mock_v.return_value = {"email": "x@example.com"}
 			auth_module._verify_google_id_token("some-token")

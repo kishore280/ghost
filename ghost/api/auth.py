@@ -215,11 +215,15 @@ def refresh_bearer_token(refresh_token):
 
 
 def _google_client_id():
-	"""Return the configured Google OAuth web client id, or raise."""
-	client_id = frappe.conf.get("google_web_client_id")
+	"""Return the configured Google OAuth web client id, or raise.
+
+	Stored on Ghost Settings (not a secret — the client id ships in the app),
+	alongside the other Ghost auth config like `client_id`.
+	"""
+	client_id = frappe.db.get_single_value("Ghost Settings", "google_web_client_id")
 	if not client_id:
 		frappe.throw(
-			_("Google login is not configured. Set 'google_web_client_id' in site config.")
+			_("Google login is not configured. Set 'Google Web Client ID' in Ghost Settings.")
 		)
 	return client_id
 

@@ -12,6 +12,7 @@
         "expiration_days",
         "default_user_role",
         "client_id",
+        "google_web_client_id",
         "section_break_conversion",
         "verify_otp_on_conversion",
         "tab_otp",
@@ -84,6 +85,12 @@
             "fieldtype": "Data",
             "label": "Client ID",
             "mandatory_depends_on": "eval:doc.enable_ghost_feature==1"
+        },
+        {
+            "description": "Google OAuth Web Client ID. Required for Google login (google_login). The Google ID token's audience is verified against this value, so it must match the serverClientId used by the mobile app.",
+            "fieldname": "google_web_client_id",
+            "fieldtype": "Data",
+            "label": "Google Web Client ID"
         },
         {
             "fieldname": "section_break_oauth",
