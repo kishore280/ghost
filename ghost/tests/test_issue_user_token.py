@@ -47,13 +47,24 @@ class TestIssueUserToken(unittest.TestCase):
 		self.assertEqual(resp["user"], email)
 		self.assertIn("access_token", resp)
 
-	def test_jit_creates_new_user(self):
+	def test_jit_creates_new_user_with_phone(self):
 		email = "issue_new@example.com"
 		self._delete_user(email)
-		resp = issue_user_token(user=email, client_id=self.client_id)
+		resp = issue_user_token(
+			user=email, client_id=self.client_id, mobile_no="9990001111"
+		)
 		self.assertEqual(resp["user"], email)
 		self.assertIn("access_token", resp)
 		self.assertTrue(frappe.db.exists("User", email))
+		self.assertEqual(frappe.db.get_value("User", email, "mobile_no"), "9990001111")
+
+	def test_rejects_new_user_without_phone(self):
+		# Safety net — phoneless account must not be provisioned on a store.
+		email = "issue_nophone@example.com"
+		self._delete_user(email)
+		with self.assertRaises(frappe.ValidationError):
+			issue_user_token(user=email, client_id=self.client_id)  # no mobile_no
+		self.assertFalse(frappe.db.exists("User", email))
 
 	def test_untrusted_caller_is_blocked(self):
 		# An ordinary logged-in user (no "HQ Broker" role) must not mint tokens.

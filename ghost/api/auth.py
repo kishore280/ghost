@@ -298,7 +298,7 @@ def google_login(id_token, client_id=None):
 
 
 @frappe.whitelist()
-def issue_user_token(user, client_id=None):
+def issue_user_token(user, client_id=None, mobile_no=None):
 	"""Mint an OAuth token for `user` on THIS store, on behalf of a trusted broker.
 
 	Called server-to-server by HQ using a service account (api_key/secret) that
@@ -306,6 +306,10 @@ def issue_user_token(user, client_id=None):
 	this store trusts HQ's service account to vouch for them. The user is
 	JIT-provisioned here if they don't exist yet — gated, because only a trusted
 	broker can reach this, never open signup.
+
+	Safety net: a phoneless account must never be provisioned (phone-first
+	system). HQ already blocks this upstream; here we refuse to create a user
+	without a mobile number even if called directly.
 	"""
 	_assert_trusted_broker()
 
@@ -313,7 +317,11 @@ def issue_user_token(user, client_id=None):
 		frappe.throw(_("user is required"))
 
 	if not frappe.db.exists("User", user):
-		create_new_user(email=user, first_name=user.split("@")[0])
+		if not mobile_no:
+			frappe.throw(_("Cannot provision a user without a mobile number."))
+		create_new_user(
+			email=user, first_name=user.split("@")[0], mobile_no=mobile_no
+		)
 
 	tokens = generate_oauth_tokens(user, client_id)
 	if not tokens:
