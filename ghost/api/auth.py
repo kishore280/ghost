@@ -112,6 +112,13 @@ def create_new_user(email, mobile_no=None, first_name="Customer", last_name=None
 			"role": default_role
 		})
 		
+	# Queue the welcome email instead of sending it inline. Frappe's default is a
+	# synchronous send (User.send_login_mail: delayed = self.flags.delay_emails,
+	# which defaults False), so an SMTP failure — e.g. Gmail's daily limit —
+	# would propagate up and block login. Delaying it hands the send to the
+	# background worker (with retries); a failure can never touch the request.
+	user.flags.delay_emails = True
+
 	user.insert(ignore_permissions=True)
 	return user.name
 
