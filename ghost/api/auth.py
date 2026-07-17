@@ -295,3 +295,43 @@ def google_login(id_token, client_id=None):
 		response.update(tokens)
 
 	return response
+
+
+@frappe.whitelist()
+def issue_user_token(user, client_id=None):
+	"""Mint an OAuth token for `user` on THIS store, on behalf of a trusted broker.
+
+	Called server-to-server by HQ using a service account (api_key/secret) that
+	carries the "HQ Broker" role. HQ has already authenticated the human at HQ;
+	this store trusts HQ's service account to vouch for them. The user is
+	JIT-provisioned here if they don't exist yet — gated, because only a trusted
+	broker can reach this, never open signup.
+	"""
+	_assert_trusted_broker()
+
+	if not user:
+		frappe.throw(_("user is required"))
+
+	if not frappe.db.exists("User", user):
+		create_new_user(email=user, first_name=user.split("@")[0])
+
+	tokens = generate_oauth_tokens(user, client_id)
+	if not tokens:
+		frappe.throw(_("Failed to issue token for {0}").format(user))
+
+	return {"status": "success", "user": user, **tokens}
+
+
+def _assert_trusted_broker():
+	"""Only a trusted HQ broker may mint tokens for other users.
+
+	The broker authenticates with an api_key/secret mapped to a service-account
+	User that holds the "HQ Broker" role. Any ordinary user (or guest) is blocked
+	— otherwise anyone logged in could mint a token as anyone else.
+	"""
+	if frappe.session.user == "Guest":
+		frappe.throw(_("Not permitted"), frappe.PermissionError)
+	if frappe.session.user == "Administrator":
+		return
+	if "HQ Broker" not in frappe.get_roles():
+		frappe.throw(_("Only the HQ broker may issue user tokens."), frappe.PermissionError)
