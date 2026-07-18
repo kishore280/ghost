@@ -284,6 +284,22 @@ def google_login(id_token, client_id=None):
 		last_name=info.get("family_name"),
 	)
 
+	# A direct Google sign-in has no ghost -> convert stage, so the Contact Frappe
+	# creates async (owned by the Guest login session) is never reassigned. Enqueue
+	# a job that runs AS the user to own/reassign it — set_user around enqueue so
+	# the job's captured user is the new account (execute_job runs it as that user).
+	if not existing:
+		original_user = frappe.session.user
+		frappe.set_user(user)
+		try:
+			frappe.enqueue(
+				"ghost.api.ghost.own_user_contact",
+				enqueue_after_commit=True,
+				user_email=user,
+			)
+		finally:
+			frappe.set_user(original_user)
+
 	response = {
 		"status": "success",
 		"user": user,
