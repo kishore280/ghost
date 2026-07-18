@@ -51,6 +51,14 @@ def own_user_contact(user_email):
 	"""
 	from frappe.core.doctype.user.user import create_contact
 
+	# Create the Contact as the user if neither job has yet, then ALWAYS reassign
+	# the owner. Reassigning unconditionally (not just in an else branch) closes the
+	# get-then-create interleaving with Frappe's own async create_contact: even if
+	# Frappe wins the race and makes a Guest-owned Contact, the final owner is the
+	# user, in every ordering.
+	if not frappe.db.exists("Contact", {"user": user_email}):
+		create_contact(frappe.get_doc("User", user_email))
+
 	name = frappe.db.get_value("Contact", {"user": user_email}, "name")
 	if name:
 		frappe.db.set_value(
@@ -59,8 +67,6 @@ def own_user_contact(user_email):
 			{"owner": user_email, "modified_by": user_email},
 			update_modified=False,
 		)
-	else:
-		create_contact(frappe.get_doc("User", user_email))
 	frappe.db.commit()
 
 
