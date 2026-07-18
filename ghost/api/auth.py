@@ -111,7 +111,7 @@ def create_new_user(email, mobile_no=None, first_name="Customer", last_name=None
 			"doctype": "Has Role",
 			"role": default_role
 		})
-		
+
 	# Queue the welcome email instead of sending it inline. Frappe's default is a
 	# synchronous send (User.send_login_mail: delayed = self.flags.delay_emails,
 	# which defaults False), so an SMTP failure — e.g. Gmail's daily limit —
@@ -119,7 +119,19 @@ def create_new_user(email, mobile_no=None, first_name="Customer", last_name=None
 	# background worker (with retries); a failure can never touch the request.
 	user.flags.delay_emails = True
 
-	user.insert(ignore_permissions=True)
+	# Switch the session to the new user BEFORE insert() so User.on_update's
+	# enqueue("...create_contact", enqueue_after_commit=True) captures the real
+	# user — background_jobs.enqueue() reads frappe.session.user eagerly at
+	# enqueue time, not at commit/run time. Without this the async Contact is
+	# permanently Guest-owned (the caller was allow_guest=True). Same trick
+	# convert_by_rename uses (set_user before the save that triggers the job).
+	original_user = frappe.session.user
+	frappe.set_user(email)
+	try:
+		user.insert(ignore_permissions=True)
+	finally:
+		frappe.set_user(original_user)
+
 	return user.name
 
 def generate_oauth_tokens(user, client_id=None):
@@ -283,22 +295,6 @@ def google_login(id_token, client_id=None):
 		first_name=info.get("given_name") or email.split("@")[0],
 		last_name=info.get("family_name"),
 	)
-
-	# A direct Google sign-in has no ghost -> convert stage, so the Contact Frappe
-	# creates async (owned by the Guest login session) is never reassigned. Enqueue
-	# a job that runs AS the user to own/reassign it — set_user around enqueue so
-	# the job's captured user is the new account (execute_job runs it as that user).
-	if not existing:
-		original_user = frappe.session.user
-		frappe.set_user(user)
-		try:
-			frappe.enqueue(
-				"ghost.api.ghost.own_user_contact",
-				enqueue_after_commit=True,
-				user_email=user,
-			)
-		finally:
-			frappe.set_user(original_user)
 
 	response = {
 		"status": "success",

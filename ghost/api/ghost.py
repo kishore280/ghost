@@ -39,37 +39,6 @@ _GHOST_CHILD_TABLES = [
 ]
 
 
-def own_user_contact(user_email):
-	"""Ensure the user's Contact is owned by them. Runs AS the user in a worker.
-
-	A direct Google sign-in creates a real user with no ghost -> convert stage, so
-	the Contact Frappe creates asynchronously (User.on_update enqueues it, owned by
-	the Guest login session) would otherwise stay Guest-owned forever — no
-	conversion ever reassigns it. This is enqueued to run as the user; it is
-	race-safe with Frappe's own create_contact job (correct whichever runs first):
-	create the Contact as the user, or reassign the Guest-owned one.
-	"""
-	from frappe.core.doctype.user.user import create_contact
-
-	# Create the Contact as the user if neither job has yet, then ALWAYS reassign
-	# the owner. Reassigning unconditionally (not just in an else branch) closes the
-	# get-then-create interleaving with Frappe's own async create_contact: even if
-	# Frappe wins the race and makes a Guest-owned Contact, the final owner is the
-	# user, in every ordering.
-	if not frappe.db.exists("Contact", {"user": user_email}):
-		create_contact(frappe.get_doc("User", user_email))
-
-	name = frappe.db.get_value("Contact", {"user": user_email}, "name")
-	if name:
-		frappe.db.set_value(
-			"Contact",
-			name,
-			{"owner": user_email, "modified_by": user_email},
-			update_modified=False,
-		)
-	frappe.db.commit()
-
-
 @frappe.whitelist(allow_guest=True)
 @frappe.rate_limiter.rate_limit(limit=100, seconds=3600)
 def create_ghost_session(email=None):
