@@ -163,5 +163,85 @@ class TestGhostAuth(unittest.TestCase):
 		self.assertIn("user", response)
 		self.assertEqual(response["user"], email)
 
+	def test_refresh_bearer_token_rejects_disabled_user(self):
+		"""
+		Test Scenario: A user disabled mid-session cannot refresh back in.
+
+		frappe's own validate_oauth() rejects a disabled user's bearer token
+		with AuthenticationError, so issuing a fresh one here would hand back
+		a token core refuses to honour on the very next request -- leaving a
+		client in a 401 -> refresh -> 401 loop that never signs the user out.
+		"""
+		email = "disabled_refresh_user@example.com"
+		if not frappe.db.exists("User", email):
+			user = frappe.new_doc("User")
+			user.email = email
+			user.first_name = "Disabled"
+			user.save(ignore_permissions=True)
+		frappe.db.set_value("User", email, "enabled", 1)
+
+		client_id = "test_refresh_client"
+		if not frappe.db.exists("OAuth Client", client_id):
+			c = frappe.new_doc("OAuth Client")
+			c.client_id = client_id
+			c.app_name = "Test Refresh App"
+			c.skat = "1"
+			c.default_redirect_uri = "http://localhost"
+			c.redirect_uris = "http://localhost"
+			c.save(ignore_permissions=True)
+
+		# Issue tokens while still enabled, then disable -- the mid-session case.
+		tokens = generate_oauth_tokens(email, client_id)
+		frappe.db.set_value("User", email, "enabled", 0)
+		frappe.db.commit()
+
+		issued_before = frappe.db.count("OAuth Bearer Token", {"user": email})
+
+		with self.assertRaises(frappe.AuthenticationError):
+			refresh_bearer_token(tokens["refresh_token"])
+
+		# A rejected refresh must not revoke-and-reissue: that churn was the
+		# second half of the bug, one new row per failed request.
+		self.assertEqual(
+			frappe.db.count("OAuth Bearer Token", {"user": email}),
+			issued_before,
+			"disabled refresh must not mint a replacement token"
+		)
+
+		frappe.db.set_value("User", email, "enabled", 1)
+		frappe.db.commit()
+
+	def test_login_rejects_disabled_user(self):
+		"""
+		Test Scenario: A disabled user cannot log in at all.
+
+		LoginManager.login_as() skips the `enabled` check that authenticate()
+		does, so without an explicit guard a disabled user passes OTP and is
+		issued a bearer token that is dead on arrival.
+		"""
+		email = "disabled_login_user@example.com"
+		if not frappe.db.exists("User", email):
+			user = frappe.new_doc("User")
+			user.email = email
+			user.first_name = "Disabled"
+			user.save(ignore_permissions=True)
+		frappe.db.set_value("User", email, "enabled", 0)
+		frappe.db.commit()
+
+		send_otp(email=email, purpose="Login")
+		otp_code = frappe.db.get_value(
+			"OTP", {"email": email, "purpose": "Login"}, "otp_code"
+		)
+
+		frappe.session.user = "Guest"
+		# AuthenticationError specifically, not the ValidationError the
+		# catch-all would otherwise flatten it into -- the status code is what
+		# tells a client to end the session rather than just show a message.
+		with self.assertRaises(frappe.AuthenticationError):
+			login(otp=otp_code, email=email)
+
+		frappe.db.set_value("User", email, "enabled", 1)
+		frappe.db.commit()
+
 	def tearDown(self):
 		frappe.set_user("Administrator")

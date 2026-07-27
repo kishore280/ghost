@@ -63,6 +63,18 @@ def login(otp, email=None, mobile_no=None, first_name=None, last_name=None, clie
 
 		# 3. Perform Login
 		if user_to_login:
+			# LoginManager.login_as() below does NOT vet the user -- Frappe puts
+			# the `enabled` check in authenticate(), which login_as() skips
+			# entirely (it just sets self.user and calls post_login()). So
+			# without this, a disabled user passes OTP, gets a session AND a
+			# bearer token, and only discovers the account is dead when their
+			# first real API call is rejected by validate_oauth().
+			if not frappe.db.get_value("User", user_to_login, "enabled"):
+				frappe.throw(
+					_("User {0} is disabled").format(user_to_login),
+					frappe.AuthenticationError
+				)
+
 			# A. Session Login (Cookies)
 			# Only attempt if we have a request object (Web Context)
 			if getattr(frappe.local, "request", None):
@@ -87,6 +99,14 @@ def login(otp, email=None, mobile_no=None, first_name=None, last_name=None, clie
 		else:
 			frappe.throw(_("User could not be determined after verification"))
 
+	except frappe.AuthenticationError:
+		# Let a genuine auth rejection keep its own type. The catch-all below
+		# re-raises everything as a bare frappe.throw, i.e. ValidationError ->
+		# HTTP 417, which would flatten "user is disabled" into the same status
+		# a wrong OTP returns and hide it from any client that keys off 401.
+		# Nothing else in this try block raises AuthenticationError today --
+		# OTP verify uses a bare frappe.throw -- so a wrong OTP stays a 417.
+		raise
 	except Exception as e:
 		frappe.log_error(f"Ghost Login Failed: {str(e)}")
 		frappe.throw(_("Authentication Failed: ") + str(e))
@@ -204,7 +224,21 @@ def refresh_bearer_token(refresh_token):
 	
 	if not token_name:
 		frappe.throw(_("Invalid or expired refresh token"), frappe.AuthenticationError)
-	
+
+	# A disabled user must not be able to refresh their way back in. Frappe core
+	# already rejects them one layer down -- validate_oauth() in frappe/auth.py
+	# raises AuthenticationError the moment a disabled user presents a bearer
+	# token -- so without this check we hand out a token that core refuses to
+	# honour a second later. The client then sits in a loop: every request 401s,
+	# every 401 triggers a refresh, every refresh succeeds and revokes one
+	# Bearer Token row to insert another, and the user is never signed out.
+	# Checked before the expiry logic below so a disabled user causes no writes.
+	if not frappe.db.get_value("User", token_name.user, "enabled"):
+		frappe.throw(
+			_("User {0} is disabled").format(token_name.user),
+			frappe.AuthenticationError
+		)
+
 	# Check if refresh token has expired (based on creation date + expiry days)
 	settings = frappe.get_single("Ghost Settings")
 	refresh_expiry_days = int(settings.refresh_token_expiry_days or 30)
