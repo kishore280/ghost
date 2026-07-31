@@ -1,6 +1,13 @@
 import frappe
 import unittest
-from ghost.api.auth import login, refresh_bearer_token, generate_oauth_tokens
+from unittest.mock import patch
+from ghost.api.auth import (
+	login,
+	refresh_bearer_token,
+	generate_oauth_tokens,
+	google_login,
+	issue_user_token,
+)
 from ghost.api.ghost import create_ghost_session
 from ghost.ghost.doctype.otp.otp import verify as ghost_verify_otp
 from ghost.api.otp import send_otp
@@ -239,6 +246,70 @@ class TestGhostAuth(unittest.TestCase):
 		# tells a client to end the session rather than just show a message.
 		with self.assertRaises(frappe.AuthenticationError):
 			login(otp=otp_code, email=email)
+
+		frappe.db.set_value("User", email, "enabled", 1)
+		frappe.db.commit()
+
+	def _make_disabled_user(self, email):
+		if not frappe.db.exists("User", email):
+			user = frappe.new_doc("User")
+			user.email = email
+			user.first_name = "Disabled"
+			user.save(ignore_permissions=True)
+		frappe.db.set_value("User", email, "enabled", 0)
+		frappe.db.commit()
+
+	def test_generate_oauth_tokens_rejects_disabled_user(self):
+		"""
+		The chokepoint: no flow may mint a token for a disabled user. Every
+		caller (login, refresh, google_login, issue_user_token, ghost
+		conversion) funnels through generate_oauth_tokens, so the guard lives
+		here -- guarding this one function covers them all.
+		"""
+		email = "disabled_generate_user@example.com"
+		self._make_disabled_user(email)
+
+		with self.assertRaises(frappe.AuthenticationError):
+			generate_oauth_tokens(email)
+
+		frappe.db.set_value("User", email, "enabled", 1)
+		frappe.db.commit()
+
+	def test_google_login_rejects_disabled_user(self):
+		"""
+		A disabled user must not get a token via Google either. google_login
+		reaches generate_oauth_tokens directly (no per-caller enabled check),
+		so the chokepoint is what stops it.
+		"""
+		email = "disabled_google_user@example.com"
+		self._make_disabled_user(email)
+
+		claims = {
+			"iss": "https://accounts.google.com",
+			"email": email,
+			"email_verified": True,
+			"given_name": "Disabled",
+		}
+		with patch("ghost.api.auth._verify_google_id_token", return_value=claims):
+			with self.assertRaises(frappe.AuthenticationError):
+				google_login(id_token="fake-but-verified")
+
+		frappe.db.set_value("User", email, "enabled", 1)
+		frappe.db.commit()
+
+	def test_issue_user_token_rejects_disabled_user(self):
+		"""
+		The HQ broker must not be able to mint a store token for a disabled
+		user. issue_user_token reaches generate_oauth_tokens directly, so the
+		chokepoint enforces it even for a trusted broker.
+		"""
+		email = "disabled_broker_user@example.com"
+		self._make_disabled_user(email)
+
+		# Administrator is a trusted broker (short-circuit in _assert_trusted_broker).
+		frappe.set_user("Administrator")
+		with self.assertRaises(frappe.AuthenticationError):
+			issue_user_token(user=email)
 
 		frappe.db.set_value("User", email, "enabled", 1)
 		frappe.db.commit()
