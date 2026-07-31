@@ -159,6 +159,22 @@ def generate_oauth_tokens(user, client_id=None):
 	Creates OAuth Bearer Tokens with configurable expiration from Ghost Settings.
 	Returns access_token, refresh_token, expires_in, and token_type.
 	"""
+	# A disabled user must never be handed a token, from ANY flow. This is the
+	# single chokepoint every caller funnels through -- login, refresh,
+	# google_login, issue_user_token (the HQ broker), and the ghost-conversion
+	# paths. The per-caller checks in login()/refresh_bearer_token() stay for
+	# what they *also* guard (the session cookie via login_as, and the pre-mint
+	# revoke on refresh); this one is what closes google_login and the broker,
+	# which reach this function directly. AuthenticationError -> HTTP 401 so the
+	# client can tell "disabled" from a validation error. Frappe core already
+	# rejects a disabled user's access token on use (validate_oauth), but the
+	# guest-callable refresh/google endpoints skip that path -- this is where it
+	# gets enforced for them.
+	if not frappe.db.get_value("User", user, "enabled"):
+		frappe.throw(
+			_("User {0} is disabled").format(user), frappe.AuthenticationError
+		)
+
 	settings = frappe.get_single("Ghost Settings")
 	
 	# Use client_id from settings if not provided
