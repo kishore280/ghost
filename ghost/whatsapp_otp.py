@@ -79,9 +79,38 @@ def send(otp_code=None, phone=None, **kwargs):
 			headers=headers,
 			data=json.dumps(data),
 		)
-		return response["messages"][0]["id"]
+		wamid = response["messages"][0]["id"]
+		_record_outgoing_message(wamid, to, account.name)
+		return wamid
 	except Exception:
 		frappe.log_error(
 			message=f"Error sending OTP WhatsApp: {frappe.get_traceback()}", title="OTP Sender"
 		)
 		raise
+
+
+def _record_outgoing_message(wamid, to, account_name):
+	"""Record the sent OTP as a WhatsApp Message so frappe_whatsapp's status
+	webhook can match it by `message_id` and update delivered/failed — instead of
+	crashing with DoesNotExistError (which 404s the webhook and rolls back the log,
+	leaving us blind to delivery). Uses db_insert() to bypass the WhatsApp Message
+	controller's before_insert -> send_outgoing, so recording never re-sends the OTP.
+	Best-effort: never let tracking break OTP delivery."""
+	try:
+		frappe.get_doc(
+			{
+				"doctype": "WhatsApp Message",
+				"type": "Outgoing",
+				"content_type": "text",
+				"to": to,
+				"message": "OTP (sent via Ghost)",
+				"message_id": wamid,
+				"status": "Success",
+				"whatsapp_account": account_name,
+			}
+		).db_insert()
+	except Exception:
+		frappe.log_error(
+			message=f"Failed to record OTP WhatsApp Message: {frappe.get_traceback()}",
+			title="OTP Sender",
+		)
